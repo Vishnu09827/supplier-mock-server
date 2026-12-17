@@ -1,0 +1,326 @@
+{
+  "info": {
+    "_postman_id": "8835010e-c929-4d19-98d7-c853f66ebc08",
+    "name": "Supplier Mock Server",
+    "description": "HTTP, admin, cXML PunchOut, SAP OCI, and AS2 endpoints. Set baseUrl and adminToken. Catalog sessions require an active cXML partner with buyer credentials. AS2 requires a signed/encrypted MIME fixture and configured certificates. SFTP is file-polling based.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "adminToken", "value": "" },
+    { "key": "as2From", "value": "BUYER-AS2-ID" },
+    { "key": "as2To", "value": "SUPPLIER-MOCK" },
+    { "key": "as2MessageId", "value": "<postman-test@example.test>" },
+    { "key": "as2MimeBody", "value": "" },
+    { "key": "ociBuyer", "value": "BUYER123" },
+    { "key": "ociPassword", "value": "s3cret" },
+    { "key": "catalogHookUrl", "value": "https://buyer.example.test/oci/return" },
+    {
+      "key": "punchoutSetup",
+      "value": "<?xml version=\"1.0\" encoding=\"UTF-8\"?><cXML payloadID=\"postman-punchout@example.test\" timestamp=\"2026-12-17T10:00:00+00:00\"><Header><From><Credential domain=\"NetworkID\"><Identity>BUYER123</Identity></Credential></From><To><Credential domain=\"NetworkID\"><Identity>SUPPLIER456</Identity></Credential></To><Sender><Credential domain=\"NetworkID\"><Identity>BUYER123</Identity><SharedSecret>s3cret</SharedSecret></Credential><UserAgent>Postman</UserAgent></Sender></Header><Request><PunchOutSetupRequest operation=\"create\"><BuyerCookie>postman-buyer-cookie</BuyerCookie><BrowserFormPost><URL>https://buyer.example.test/cxml/return</URL></BrowserFormPost><SupplierSetup><URL>https://supplier.example.test/catalog</URL></SupplierSetup></PunchOutSetupRequest></Request></cXML>"
+    },
+    {
+      "key": "cxmlPayload",
+      "value": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<cXML payloadID=\"postman-test@example.test\" timestamp=\"2026-12-03T10:00:00+00:00\"><Header><From><Credential domain=\"NetworkID\"><Identity>BUYER123</Identity></Credential></From><To><Credential domain=\"NetworkID\"><Identity>SUPPLIER456</Identity></Credential></To><Sender><Credential domain=\"NetworkID\"><Identity>BUYER123</Identity><SharedSecret>s3cret</SharedSecret></Credential><UserAgent>Postman</UserAgent></Sender></Header><Request deploymentMode=\"test\"><OrderRequest><OrderRequestHeader orderID=\"PO-POSTMAN-1001\" orderDate=\"2026-12-03T10:00:00+00:00\" type=\"new\"><Total><Money currency=\"USD\">25.00</Money></Total></OrderRequestHeader><ItemOut quantity=\"2\" lineNumber=\"1\"><ItemID><SupplierPartID>SKU-POSTMAN</SupplierPartID></ItemID><ItemDetail><UnitPrice><Money currency=\"USD\">12.50</Money></UnitPrice><Description xml:lang=\"en\">Postman test item</Description><UnitOfMeasure>EA</UnitOfMeasure></ItemDetail></ItemOut></OrderRequest></OrderRequest></cXML>"
+    },
+    {
+      "key": "x12Payload",
+      "value": "ISA*00*          *00*          *ZZ*BUYER123       *ZZ*SUPPLIER456    *261203*1000*U*00401*000000043*0*T*>~\nGS*PO*BUYER123*SUPPLIER456*20261203*1000*43*X*004010~\nST*850*0001~\nBEG*00*SA*PO-POSTMAN-1002**20261203~\nCUR*BY*USD~\nPO1*1*2*EA*12.50**VP*SKU-POSTMAN~\nPID*F****Postman test item~\nCTT*1~\nSE*7*0001~\nGE*1*43~\nIEA*1*000000043~"
+    },
+    {
+      "key": "edifactPayload",
+      "value": "UNA:+.? '\nUNB+UNOC:3+BUYER123:ZZ+SUPPLIER456:ZZ+261203:1000+43'\nUNH+1+ORDERS:D:96A:UN'\nBGM+220+PO-POSTMAN-1003+9'\nDTM+137:20261203:102'\nNAD+BY+BUYER123::9'\nNAD+SU+SUPPLIER456::9'\nCUX+2:USD:9'\nLIN+1++SKU-POSTMAN:VN'\nIMD+F++:::Postman test item'\nQTY+21:2:PCE'\nPRI+AAA:12.50'\nUNS+S'\nUNT+12+1'\nUNZ+1+43'"
+    }
+  ],
+  "item": [
+    {
+      "name": "Public API",
+      "item": [
+        {
+          "name": "Health",
+          "request": { "method": "GET", "url": "{{baseUrl}}/health" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Health endpoint returns 200', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "});",
+                  "pm.test('Health response reports success', function () {",
+                  "  pm.expect(pm.response.json().ok).to.eql(true);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Receive cXML PO",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "text/xml" }],
+            "body": { "mode": "raw", "raw": "{{cxmlPayload}}" },
+            "url": "{{baseUrl}}/cxml"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('cXML PO is accepted', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.text()).to.include('<Status code=\"200\"');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start cXML PunchOut session",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "text/xml" }],
+            "body": { "mode": "raw", "raw": "{{punchoutSetup}}" },
+            "url": "{{baseUrl}}/cxml/punchout",
+            "description": "Requires an active cXML partner with buyer_id BUYER123 and shared_secret s3cret. In production, set PUBLIC_BASE_URL to the public HTTPS server URL."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('PunchOut setup returns a StartPage URL', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.text()).to.include('<PunchOutSetupResponse>');",
+                  "  pm.expect(pm.response.text()).to.include('<StartPage>');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Start SAP OCI catalog session",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "USERNAME", "value": "{{ociBuyer}}" },
+                { "key": "PASSWORD", "value": "{{ociPassword}}" },
+                { "key": "HOOK_URL", "value": "{{catalogHookUrl}}" },
+                { "key": "~OkCode", "value": "ADDI" },
+                { "key": "~TARGET", "value": "_top" }
+              ]
+            },
+            "url": "{{baseUrl}}/oci/login"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('OCI login returns the catalog page', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.text()).to.include('OCI supplier catalog');",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('text/html');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Receive X12 850",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/edi-x12" }],
+            "body": { "mode": "raw", "raw": "{{x12Payload}}" },
+            "url": "{{baseUrl}}/edi/x12"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('X12 PO response is returned', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.text()).to.include('BAK*');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Receive EDIFACT ORDERS",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/edifact" }],
+            "body": { "mode": "raw", "raw": "{{edifactPayload}}" },
+            "url": "{{baseUrl}}/edi/edifact"
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('EDIFACT PO response is returned', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.text()).to.include(\"BGM+231+\");",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Receive AS2 S/MIME message",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "AS2-Version", "value": "1.2" },
+              { "key": "AS2-From", "value": "{{as2From}}" },
+              { "key": "AS2-To", "value": "{{as2To}}" },
+              { "key": "Message-ID", "value": "{{as2MessageId}}" },
+              { "key": "Content-Type", "value": "multipart/signed; protocol=\"application/pkcs7-signature\"; micalg=sha-256; boundary=\"example\"" }
+            ],
+            "body": { "mode": "raw", "raw": "{{as2MimeBody}}" },
+            "url": "{{baseUrl}}/as2",
+            "description": "Provide a complete signed (optionally encrypted) MIME body in as2MimeBody. A placeholder is not a valid AS2 message."
+          }
+        },
+        {
+          "name": "Swagger UI",
+          "request": { "method": "GET", "url": "{{baseUrl}}/docs" }
+        },
+        {
+          "name": "OpenAPI JSON",
+          "request": { "method": "GET", "url": "{{baseUrl}}/openapi.json" }
+        }
+      ]
+    },
+    {
+      "name": "Admin API",
+      "auth": {
+        "type": "bearer",
+        "bearer": [{ "key": "token", "value": "{{adminToken}}", "type": "string" }]
+      },
+      "item": [
+        {
+          "name": "List partners",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/partners" },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Partner list is returned', function () {",
+                  "  pm.response.to.have.status(200);",
+                  "  pm.expect(pm.response.json()).to.be.an('array');",
+                  "});",
+                  "pm.test('Partner secrets are omitted', function () {",
+                  "  pm.response.json().forEach(function (partner) {",
+                  "    pm.expect(partner).not.to.have.property('shared_secret');",
+                  "    pm.expect(partner).not.to.have.property('callback_auth');",
+                  "  });",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "List scenarios",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/scenarios" }
+        },
+        {
+          "name": "List supported scenario names",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/scenarios/list" }
+        },
+        {
+          "name": "List inbound messages",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/messages?limit=20" }
+        },
+        {
+          "name": "List purchase orders",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/pos?limit=20" }
+        },
+        {
+          "name": "Get purchase order",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/pos/1" }
+        },
+        {
+          "name": "Generate cXML invoice for PO",
+          "request": { "method": "POST", "url": "{{baseUrl}}/admin/pos/1/invoice" }
+        },
+        {
+          "name": "Generate cXML ASN for PO",
+          "request": { "method": "POST", "url": "{{baseUrl}}/admin/pos/1/asn" }
+        },
+        {
+          "name": "List catalog items",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/catalog" }
+        },
+        {
+          "name": "Create catalog item",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"POSTMAN-CATALOG-1\",\n  \"supplier_part_id\": \"POSTMAN-CATALOG-1\",\n  \"buyer_part_id\": \"BUYER-CATALOG-1\",\n  \"description\": \"Postman catalog item\",\n  \"unit_of_measure\": \"EA\",\n  \"unit_price\": 12.5,\n  \"currency\": \"USD\",\n  \"is_active\": true\n}"
+            },
+            "url": "{{baseUrl}}/admin/catalog"
+          }
+        },
+        {
+          "name": "List outbound messages",
+          "request": { "method": "GET", "url": "{{baseUrl}}/admin/outbound?limit=20" }
+        },
+        {
+          "name": "Create partner",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Postman supplier\",\n  \"format\": \"x12\",\n  \"buyer_id\": \"POSTMAN-BUYER\",\n  \"supplier_id\": \"POSTMAN-SUPPLIER\",\n  \"response_mode\": \"sync\"\n}"
+            },
+            "url": "{{baseUrl}}/admin/partners"
+          }
+        },
+        {
+          "name": "Create scenario rule",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"match_type\": \"po_prefix\",\n  \"match_value\": \"POSTMAN-REJ-\",\n  \"scenario\": \"reject\",\n  \"priority\": 10,\n  \"is_active\": true\n}"
+            },
+            "url": "{{baseUrl}}/admin/scenarios"
+          }
+        },
+        {
+          "name": "Resend PO response",
+          "request": { "method": "POST", "url": "{{baseUrl}}/admin/pos/1/resend" }
+        },
+        {
+          "name": "Resend outbound message",
+          "request": { "method": "POST", "url": "{{baseUrl}}/admin/outbound/1/resend" }
+        }
+      ]
+    }
+  ]
+}

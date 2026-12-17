@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.050/cXML.dtd">
+<cXML payloadID="933694607739@buyer.example.com" timestamp="2026-12-03T10:00:00+00:00">
+  <Header>
+    <From><Credential domain="NetworkID"><Identity>BUYER123</Identity></Credential></From>
+    <To><Credential domain="NetworkID"><Identity>SUPPLIER456</Identity></Credential></To>
+    <Sender>
+      <Credential domain="NetworkID"><Identity>BUYER123</Identity><SharedSecret>s3cret</SharedSecret></Credential>
+      <UserAgent>Buyer eProcurement</UserAgent>
+    </Sender>
+  </Header>
+  <Request deploymentMode="test">
+    <OrderRequest>
+      <OrderRequestHeader orderID="PO-1001" orderDate="2026-12-03T10:00:00+00:00" type="new">
+        <Total><Money currency="USD">175.00</Money></Total>
+      </OrderRequestHeader>
+      <ItemOut quantity="10" lineNumber="1">
+        <ItemID><SupplierPartID>SKU-A</SupplierPartID></ItemID>
+        <ItemDetail>
+          <UnitPrice><Money currency="USD">12.50</Money></UnitPrice>
+          <Description xml:lang="en">Widget A</Description>
+          <UnitOfMeasure>EA</UnitOfMeasure>
+        </ItemDetail>
+      </ItemOut>
+      <ItemOut quantity="5" lineNumber="2">
+        <ItemID><SupplierPartID>SKU-B</SupplierPartID></ItemID>
+        <ItemDetail>
+          <UnitPrice><Money currency="USD">10.00</Money></UnitPrice>
+          <Description xml:lang="en">Widget B</Description>
+          <UnitOfMeasure>EA</UnitOfMeasure>
+        </ItemDetail>
+      </ItemOut>
+    </OrderRequest>
+  </Request>
+</cXML>

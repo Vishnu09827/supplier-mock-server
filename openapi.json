@@ -1,0 +1,475 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Supplier Mock Server API",
+    "version": "1.1.0",
+    "description": "cXML, X12, and EDIFACT purchase-order ingestion; cXML PunchOut and SAP OCI catalogs; supplier invoices and ASNs; HTTP, AS2, and SFTP delivery."
+  },
+  "servers": [
+    { "url": "http://localhost:3000", "description": "Local development" }
+  ],
+  "tags": [
+    { "name": "Inbound", "description": "Receive purchase orders" },
+    { "name": "Catalog", "description": "cXML PunchOut and SAP OCI catalog sessions" },
+    { "name": "Fulfillment", "description": "Outbound supplier invoices and advance ship notices" },
+    { "name": "Admin", "description": "Partner and message administration" },
+    { "name": "System", "description": "Health and API documentation" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "AdminBearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque token"
+      }
+    },
+    "parameters": {
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "schema": { "type": "integer", "minimum": 1, "maximum": 500, "default": 50 }
+      },
+      "Id": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "schemas": {
+      "Partner": {
+        "type": "object",
+        "required": ["name", "format", "buyer_id", "supplier_id"],
+        "properties": {
+          "id": { "type": "integer", "readOnly": true },
+          "name": { "type": "string", "maxLength": 100 },
+          "format": { "type": "string", "enum": ["cxml", "x12", "edifact"] },
+          "buyer_id": { "type": "string", "maxLength": 100 },
+          "buyer_qualifier": { "type": "string", "default": "ZZ" },
+          "supplier_id": { "type": "string", "maxLength": 100 },
+          "supplier_qualifier": { "type": "string", "default": "ZZ" },
+          "shared_secret": { "type": "string", "writeOnly": true },
+          "callback_url": { "type": "string", "format": "uri" },
+          "callback_auth": { "type": "string", "writeOnly": true },
+          "response_mode": { "type": "string", "enum": ["sync", "async"], "default": "sync" },
+          "default_scenario": { "type": "string", "default": "accept" },
+          "default_delay_ms": { "type": "integer", "minimum": 0 },
+          "is_active": { "type": "boolean", "default": true },
+          "as2_id": { "type": "string" },
+          "as2_url": { "type": "string", "format": "uri" },
+          "as2_certificate_path": { "type": "string", "description": "Server-side peer certificate path; never returned by the API." }
+        }
+      },
+      "Scenario": {
+        "type": "object",
+        "required": ["match_type", "match_value", "scenario"],
+        "properties": {
+          "id": { "type": "integer", "readOnly": true },
+          "partner_id": { "type": "integer", "nullable": true },
+          "match_type": { "type": "string", "enum": ["po_prefix", "sku"] },
+          "match_value": { "type": "string" },
+          "scenario": { "type": "string" },
+          "delay_ms": { "type": "integer", "minimum": 0 },
+          "priority": { "type": "integer" },
+          "is_active": { "type": "boolean", "default": true }
+        }
+      },
+      "CatalogItem": {
+        "type": "object",
+        "required": ["sku", "supplier_part_id", "description", "unit_price"],
+        "properties": {
+          "id": { "type": "integer", "readOnly": true },
+          "sku": { "type": "string", "maxLength": 100 },
+          "supplier_part_id": { "type": "string", "maxLength": 100 },
+          "buyer_part_id": { "type": "string", "nullable": true, "maxLength": 100 },
+          "description": { "type": "string", "maxLength": 255 },
+          "unit_of_measure": { "type": "string", "maxLength": 10, "default": "EA" },
+          "unit_price": { "type": "number", "minimum": 0 },
+          "currency": { "type": "string", "pattern": "^[A-Z]{3}$", "default": "USD" },
+          "is_active": { "type": "boolean", "default": true }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string" },
+          "allowed": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/po": {
+      "post": {
+        "tags": ["Inbound"],
+        "summary": "Receive an auto-detected purchase order",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": { "schema": { "type": "string" } },
+            "text/xml": { "schema": { "type": "string" } },
+            "application/edi-x12": { "schema": { "type": "string" } },
+            "application/edifact": { "schema": { "type": "string" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "Acknowledgment or synchronous PO response" },
+          "400": { "description": "Unrecognized or invalid purchase order" },
+          "403": { "description": "Unknown or disabled partner" },
+          "500": { "description": "Processing failure" }
+        }
+      }
+    },
+    "/cxml": {
+      "post": {
+        "tags": ["Inbound"],
+        "summary": "Receive a cXML purchase order",
+        "requestBody": {
+          "required": true,
+          "content": { "application/xml": { "schema": { "type": "string" } }, "text/xml": { "schema": { "type": "string" } } }
+        },
+        "responses": {
+          "200": { "description": "cXML Response; ConfirmationRequest is delivered asynchronously" },
+          "400": { "description": "Invalid cXML" },
+          "403": { "description": "Unknown or disabled partner" }
+        }
+      }
+    },
+    "/cxml/punchout": {
+      "post": {
+        "tags": ["Catalog"],
+        "summary": "Start a cXML PunchOut session",
+        "description": "Authenticates the From identity and Sender shared secret against an active cXML partner, then returns a PunchOutSetupResponse containing a StartPage URL. Set PUBLIC_BASE_URL to the public server URL.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": { "schema": { "type": "string" } },
+            "text/xml": { "schema": { "type": "string" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "PunchOutSetupResponse with StartPage URL" },
+          "400": { "description": "Invalid setup request or return URL" },
+          "403": { "description": "Invalid partner credentials" }
+        }
+      }
+    },
+    "/punchout/catalog/{token}": {
+      "get": {
+        "tags": ["Catalog"],
+        "summary": "Display a cXML PunchOut catalog",
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Catalog HTML" }, "404": { "description": "Expired or invalid session" } }
+      }
+    },
+    "/punchout/cart/{token}": {
+      "post": {
+        "tags": ["Catalog"],
+        "summary": "Return selected items as a cXML PunchOutOrderMessage",
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9999 } } } }
+        },
+        "responses": { "200": { "description": "HTML form-posting cXML-urlencoded to the buyer" }, "409": { "description": "Session has already been consumed" } }
+      }
+    },
+    "/oci/login": {
+      "post": {
+        "tags": ["Catalog"],
+        "summary": "Authenticate and launch a SAP OCI catalog session",
+        "description": "Accepts URL-encoded USERNAME, PASSWORD, and HOOK_URL. USERNAME is the configured buyer_id and PASSWORD is that partner's shared_secret.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": ["USERNAME", "PASSWORD", "HOOK_URL"],
+                "properties": {
+                  "USERNAME": { "type": "string" },
+                  "PASSWORD": { "type": "string", "format": "password" },
+                  "HOOK_URL": { "type": "string", "format": "uri" },
+                  "~OkCode": { "type": "string" },
+                  "~TARGET": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "200": { "description": "OCI catalog HTML" }, "403": { "description": "Invalid partner credentials" } }
+      }
+    },
+    "/oci/catalog/{token}": {
+      "get": {
+        "tags": ["Catalog"],
+        "summary": "Display an SAP OCI catalog",
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": { "200": { "description": "Catalog HTML" }, "404": { "description": "Expired or invalid session" } }
+      }
+    },
+    "/oci/cart/{token}": {
+      "post": {
+        "tags": ["Catalog"],
+        "summary": "Return selected items using SAP OCI item fields",
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/x-www-form-urlencoded": { "schema": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0, "maximum": 9999 } } } }
+        },
+        "responses": { "200": { "description": "HTML form containing NEW_ITEM-* fields posted to HOOK_URL" }, "409": { "description": "Session has already been consumed" } }
+      }
+    },
+    "/edi/x12": {
+      "post": {
+        "tags": ["Inbound"],
+        "summary": "Receive an X12 850 purchase order",
+        "parameters": [
+          { "name": "X-Mock-Scenario", "in": "header", "schema": { "type": "string" } },
+          { "name": "X-Mock-Delay-Ms", "in": "header", "schema": { "type": "integer", "minimum": 0 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/edi-x12": { "schema": { "type": "string" } }, "text/plain": { "schema": { "type": "string" } } }
+        },
+        "responses": {
+          "200": { "description": "X12 855 or 997 acknowledgment" },
+          "400": { "description": "Invalid X12 document" },
+          "403": { "description": "Unknown or disabled partner" }
+        }
+      }
+    },
+    "/edi/edifact": {
+      "post": {
+        "tags": ["Inbound"],
+        "summary": "Receive an EDIFACT ORDERS message",
+        "requestBody": {
+          "required": true,
+          "content": { "application/edifact": { "schema": { "type": "string" } }, "text/plain": { "schema": { "type": "string" } } }
+        },
+        "responses": {
+          "200": { "description": "EDIFACT ORDRSP or CONTRL acknowledgment" },
+          "400": { "description": "Invalid EDIFACT document" },
+          "403": { "description": "Unknown or disabled partner" }
+        }
+      }
+    },
+    "/as2": {
+      "post": {
+        "tags": ["Inbound"],
+        "summary": "Receive an AS2 S/MIME message",
+        "description": "Requires AS2_ENABLED and an active partner with a matching AS2-From ID and configured peer certificate. Signed messages are required; encrypted messages are decrypted and signature-verified before PO parsing. Returns a signed synchronous MDN.",
+        "parameters": [
+          { "name": "AS2-Version", "in": "header", "required": true, "schema": { "type": "string" } },
+          { "name": "AS2-From", "in": "header", "required": true, "schema": { "type": "string" } },
+          { "name": "AS2-To", "in": "header", "required": true, "schema": { "type": "string" } },
+          { "name": "Message-ID", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/signed": { "schema": { "type": "string", "format": "binary" } },
+            "application/pkcs7-mime": { "schema": { "type": "string", "format": "binary" } }
+          }
+        },
+        "responses": {
+          "200": { "description": "Signed AS2 message disposition notification" },
+          "400": { "description": "Invalid, unsigned, or unverifiable AS2 message" },
+          "403": { "description": "Unknown AS2 partner or partner/document identity mismatch" },
+          "409": { "description": "AS2 message ID has already been processed" }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": ["System"],
+        "summary": "Check application and database readiness",
+        "responses": {
+          "200": { "description": "Database is reachable" },
+          "503": { "description": "Database is unavailable" }
+        }
+      }
+    },
+    "/admin/partners": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List partners",
+        "responses": { "200": { "description": "Partner records; secrets are redacted" } }
+      },
+      "post": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Create a partner",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Partner" } } }
+        },
+        "responses": { "201": { "description": "Partner created" }, "400": { "description": "Invalid partner" } }
+      }
+    },
+    "/admin/partners/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "put": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Update a partner",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Partner" } } }
+        },
+        "responses": { "200": { "description": "Updated partner; secrets are redacted" }, "404": { "description": "Partner not found" } }
+      },
+      "delete": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Delete a partner",
+        "responses": { "204": { "description": "Partner deleted" } }
+      }
+    },
+    "/admin/scenarios": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List scenario rules",
+        "responses": { "200": { "description": "Scenario rules" } }
+      },
+      "post": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Create a scenario rule",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Scenario" } } }
+        },
+        "responses": { "201": { "description": "Scenario created" }, "400": { "description": "Unknown scenario" } }
+      }
+    },
+    "/admin/scenarios/list": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List supported scenario names",
+        "responses": { "200": { "description": "Supported scenario names" } }
+      }
+    },
+    "/admin/scenarios/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "delete": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Delete a scenario rule",
+        "responses": { "204": { "description": "Scenario rule deleted" } }
+      }
+    },
+    "/admin/messages": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List inbound messages",
+        "parameters": [{ "$ref": "#/components/parameters/Limit" }],
+        "responses": { "200": { "description": "Inbound messages" } }
+      }
+    },
+    "/admin/pos": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List purchase orders",
+        "parameters": [{ "$ref": "#/components/parameters/Limit" }],
+        "responses": { "200": { "description": "Purchase orders" } }
+      }
+    },
+    "/admin/pos/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Get a purchase order with its lines and outbound messages",
+        "responses": { "200": { "description": "Purchase order details" }, "404": { "description": "Purchase order not found" } }
+      }
+    },
+    "/admin/pos/{id}/resend": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "post": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Rebuild and resend a purchase-order response",
+        "responses": { "200": { "description": "Outbound delivery status" }, "409": { "description": "No outbound destination is configured" } }
+      }
+    },
+    "/admin/pos/{id}/invoice": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "post": {
+        "tags": ["Fulfillment"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Generate and queue a cXML InvoiceDetailRequest",
+        "description": "Only accepted or changed cXML purchase orders can be invoiced.",
+        "responses": { "202": { "description": "Invoice queued; response includes outboundId" }, "404": { "description": "Purchase order not found" }, "409": { "description": "PO status or partner format does not allow invoice generation" } }
+      }
+    },
+    "/admin/pos/{id}/asn": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "post": {
+        "tags": ["Fulfillment"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Generate and queue a cXML ShipNoticeRequest",
+        "description": "Only accepted or changed cXML purchase orders can have an ASN generated.",
+        "responses": { "202": { "description": "ASN queued; response includes outboundId" }, "404": { "description": "Purchase order not found" }, "409": { "description": "PO status or partner format does not allow ASN generation" } }
+      }
+    },
+    "/admin/catalog": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List catalog items",
+        "parameters": [{ "$ref": "#/components/parameters/Limit" }],
+        "responses": { "200": { "description": "Catalog items" } }
+      },
+      "post": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Create a catalog item",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CatalogItem" } } } },
+        "responses": { "201": { "description": "Catalog item created" }, "400": { "description": "Invalid catalog item" } }
+      }
+    },
+    "/admin/catalog/{id}": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "put": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Update a catalog item",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CatalogItem" } } } },
+        "responses": { "200": { "description": "Catalog item updated" }, "404": { "description": "Catalog item not found" } }
+      },
+      "delete": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Delete a catalog item",
+        "responses": { "204": { "description": "Catalog item deleted" } }
+      }
+    },
+    "/admin/outbound": {
+      "get": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "List outbound messages",
+        "parameters": [{ "$ref": "#/components/parameters/Limit" }],
+        "responses": { "200": { "description": "Outbound messages" } }
+      }
+    },
+    "/admin/outbound/{id}/resend": {
+      "parameters": [{ "$ref": "#/components/parameters/Id" }],
+      "post": {
+        "tags": ["Admin"],
+        "security": [{ "AdminBearer": [] }],
+        "summary": "Retry an outbound message",
+        "responses": { "200": { "description": "Outbound delivery status" } }
+      }
+    }
+  },
+  "x-sftp-transport": {
+    "description": "SFTP inbox polling and outbound file delivery are configured with SFTP_* environment variables; SFTP is not an HTTP API."
+  }
+}
